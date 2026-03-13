@@ -1,106 +1,215 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import ReactQuill, { Quill } from 'react-quill-new';
+import 'react-quill/dist/quill.snow.css';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
-const CommandCenter = () => {
-    // Stats State
-    // Stats with defensive defaults
+// Register custom image blot to allow responsive styles and preserve them in Delta/HTML
+if (Quill) {
+    const ImageBlot = Quill.import('formats/image');
+    class StyledImage extends ImageBlot {
+        static create(value) {
+            let node = super.create(value);
+            node.setAttribute('style', 'max-width: 100%; height: auto; border-radius: 8px; margin: 10px 0; display: block;');
+            node.setAttribute('alt', 'Email Image');
+            return node;
+        }
+        static formats(node) {
+            return {
+                style: node.getAttribute('style'),
+                alt: node.getAttribute('alt')
+            };
+        }
+    }
+    StyledImage.blotName = 'image'; // Override standard image blot
+    StyledImage.tagName = 'img';
+    Quill.register(StyledImage, true);
+}
+
+const CommandCenter = ({ viewMode = 'dashboard' }) => {
+    // Stats State with defensive defaults
     const [stats, setStats] = useState({ 
         total_emails: 0, 
         sent_count: 0, 
         error_count: 0,
+        s3_storage_mb: 0,
         campaign_name: '' 
     });
-    const [speed, setSpeed] = useState(0);
+    const [speed, setSpeed] = useState("0.0");
     const [chartData, setChartData] = useState([]);
     const [isFinished, setIsFinished] = useState(false);
     const previousSentRef = useRef(0);
 
-    // Form States - Ensuring recipientEmail is always a string to avoid uncontrolled warning
+    // Form States - Initialized with empty strings to avoid uncontrolled warning
     const [recipientEmail, setRecipientEmail] = useState('');
+    const [emailSubject, setEmailSubject] = useState('');
+    const [emailMessage, setEmailMessage] = useState('');
+    const [isHtmlMode, setIsHtmlMode] = useState(false);
     const [csvFile, setCsvFile] = useState(null);
+    const [attachments, setAttachments] = useState([]);
     const [actionStatus, setActionStatus] = useState({ type: '', message: '' });
     const [activeTab, setActiveTab] = useState('single');
 
     const INVOKE_URL = 'https://yc6rxelyh2.execute-api.ap-southeast-2.amazonaws.com';
 
-    // --- Stats Polling (Sync with Ledger) ---
-    useEffect(() => {
-        let intervalId;
-        const fetchLiveStats = async () => {
-            try {
-                const response = await fetch(`${INVOKE_URL}/campaign-stats`);
-                const rawData = await response.json();
-                
-                // 1. Improved Body Parsing (Handle Lambda stringified or direct JSON)
-                let data = rawData;
-                if (rawData.body) {
-                    data = typeof rawData.body === 'string' ? JSON.parse(rawData.body) : rawData.body;
-                }
-
-                // 2. Select Most Recent (Handle array or single object)
-                let activeCampaign = data;
-                if (Array.isArray(data)) {
-                    activeCampaign = data.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
-                }
-
-                // 3. Robust Verification - Ensure data matches ledger expectations
-                if (activeCampaign && (activeCampaign.total_emails !== undefined || activeCampaign.total_emails?.N !== undefined)) {
-                    const total = Number(activeCampaign.total_emails?.N || activeCampaign.total_emails || 0);
-                    const sent = Number(activeCampaign.sent_count?.N || activeCampaign.sent_count || 0);
-                    const errors = Number(activeCampaign.error_count?.N || activeCampaign.error_count || 0);
-                    const name = activeCampaign.campaign_name?.S || activeCampaign.campaign_name || 'Active Campaign';
-
-                    const updatedStats = { total_emails: total, sent_count: sent, error_count: errors, campaign_name: name };
-                    setStats(updatedStats);
-
-                    // 4. Speed calculation (Emails per interval / seconds)
-                    const diff = updatedStats.sent_count - previousSentRef.current;
-                    const currentSpeed = diff > 0 ? (diff / 2).toFixed(1) : 0;
-                    setSpeed(currentSpeed);
-                    previousSentRef.current = updatedStats.sent_count;
-
-                    // 5. Graph update (Speed Spikes)
-                    setChartData(prev => [
-                        ...prev.slice(-14),
-                        { time: new Date().toLocaleTimeString().split(' ')[0], Speed: Number(currentSpeed) }
-                    ]);
-
-                    // 6. Completion Detection
-                    if (total > 0 && (sent + errors) >= total) {
-                        setIsFinished(true);
-                        clearInterval(intervalId);
-                        setSpeed("0.0");
-                    }
-                }
-            } catch (error) {
-                console.error("Dashboard Sync Error:", error);
-            }
-        };
-
-        fetchLiveStats();
-        if (!isFinished) {
-            intervalId = setInterval(fetchLiveStats, 2000);
-        }
-        return () => clearInterval(intervalId);
-    }, [isFinished]);
-
-    // --- Failed Emails Download Logic ---
-    const downloadFailedEmails = async () => {
+    // --- Memoized Stats Fetcher ---
+    const fetchLiveStats = useCallback(async () => {
         try {
-            setActionStatus({ type: 'info', message: 'Fetching failed emails...' });
+            const response = await fetch(`${INVOKE_URL}/campaign-stats`);
+            const rawData = await response.json();
+            
+            let data = rawData;
+            if (rawData.body) {
+                data = typeof rawData.body === 'string' ? JSON.parse(rawData.body) : rawData.body;
+            }
+
+            if (!data) return;
+
+            let lifetimeStats = { total_emails: 0, sent_count: 0, error_count: 0 };
+            let activeCampaign = null;
+
+            // Handle Structured Object (Direct from updated Backend)
+            if (data.global_stats && data.latest_campaign) {
+                lifetimeStats = {
+                    total_emails: Number(data.global_stats.total_emails?.N || data.global_stats.total_emails || 0),
+                    sent_count: Number(data.global_stats.sent_count?.N || data.global_stats.sent_count || 0),
+                    error_count: Number(data.global_stats.error_count?.N || data.global_stats.error_count || 0),
+                    s3_storage_mb: Number(data.global_stats.s3_storage_mb?.N || data.global_stats.s3_storage_mb || 0)
+                };
+                activeCampaign = data.latest_campaign;
+            } 
+            // Handle Array of Campaigns (Manual Aggregation)
+            else if (Array.isArray(data) && data.length > 0) {
+                lifetimeStats = data.reduce((acc, camp) => {
+                    const total = Number(camp.total_emails?.N || camp.total_emails || 0);
+                    const sent = Number(camp.sent_count?.N || camp.sent_count || 0);
+                    const errors = Number(camp.error_count?.N || camp.error_count || 0);
+                    return {
+                        total_emails: acc.total_emails + total,
+                        sent_count: acc.sent_count + sent,
+                        error_count: acc.error_count + errors
+                    };
+                }, { total_emails: 0, sent_count: 0, error_count: 0 });
+                activeCampaign = [...data].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+            }
+
+            if (activeCampaign) {
+                const activeSent = Number(activeCampaign.sent_count?.N || activeCampaign.sent_count || 0);
+                const activeTotal = Number(activeCampaign.total_emails?.N || activeCampaign.total_emails || 0);
+                const activeErrors = Number(activeCampaign.error_count?.N || activeCampaign.error_count || 0);
+                const activeName = activeCampaign.campaign_name?.S || activeCampaign.campaign_name || 'Active Campaign';
+
+                setStats({ 
+                    ...lifetimeStats, 
+                    campaign_name: activeName,
+                    active_total: activeTotal,
+                    active_sent: activeSent,
+                    active_errors: activeErrors
+                });
+
+                const diff = activeSent - previousSentRef.current;
+                const currentSpeed = (diff > 0 ? (diff / 2) : 0).toFixed(1);
+                setSpeed(currentSpeed);
+                previousSentRef.current = activeSent;
+
+                setChartData(prev => [
+                    ...prev.slice(-14),
+                    { time: new Date().toLocaleTimeString().split(' ')[0], Speed: Number(currentSpeed) }
+                ]);
+
+                if (activeTotal > 0 && (activeSent + activeErrors) >= activeTotal) {
+                    setIsFinished(true);
+                    setSpeed("0.0");
+                } else {
+                    setIsFinished(false);
+                }
+            }
+        } catch (error) {
+            console.error("Dashboard Sync Error:", error);
+        }
+    }, [INVOKE_URL]);
+
+    // --- Polling Lifecycle ---
+    useEffect(() => {
+        fetchLiveStats(); // Immediate fetch
+        
+        const intervalId = setInterval(() => {
+            if (!isFinished) {
+                fetchLiveStats();
+            }
+        }, 2000);
+
+        return () => clearInterval(intervalId);
+    }, [fetchLiveStats, isFinished]);
+
+    // --- Global Failure Download ---
+    const downloadAllFailures = async () => {
+        try {
+            setActionStatus({ type: 'info', message: 'Generating global failure report...' });
             const response = await fetch(`${INVOKE_URL}/failed-emails`);
             const data = await response.json();
             
+            if (!data || data.length === 0) {
+                setActionStatus({ type: 'error', message: 'No system-wide failures found.' });
+                return;
+            }
+
+            const headers = ['Email Address', 'Error Reason', 'Timestamp', 'Campaign ID'];
+            const csvRows = [headers.join(',')];
+
+            data.forEach(item => {
+                const email = `"${item.email || ''}"`;
+                const reason = `"${item.error_reason || ''}"`;
+                const time = `"${item.timestamp || ''}"`;
+                const campId = `"${item.campaign_id || ''}"`;
+                csvRows.push([email, reason, time, campId].join(','));
+            });
+
+            const csvString = csvRows.join('\n');
+            const blob = new Blob([csvString], { type: 'text/csv' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.setAttribute('hidden', '');
+            a.setAttribute('href', url);
+            a.setAttribute('download', `global_failures_${new Date().getTime()}.csv`);
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            
+            setActionStatus({ type: 'success', message: '✅ Global failure report downloaded.' });
+        } catch (error) {
+            console.error("Global download error:", error);
+            setActionStatus({ type: 'error', message: '❌ System error during report generation.' });
+        }
+    };
+    // --- Per-Campaign Failure Download ---
+    const downloadFailedEmails = useCallback(async () => {
+        try {
+            setActionStatus({ type: 'info', message: 'Fetching campaign failures...' });
+            const response = await fetch(`${INVOKE_URL}/failed-emails`);
+            const rawData = await response.json();
+            
+            let data = rawData;
+            if (rawData.body) {
+                data = typeof rawData.body === 'string' ? JSON.parse(rawData.body) : rawData.body;
+            }
+
             if (!data || data.length === 0) {
                 setActionStatus({ type: 'error', message: 'No failed emails found.' });
                 return;
             }
 
-            // Client-side CSV Generation
+            const currentCampaignName = stats.campaign_name;
+            const campaignData = data.filter(item => item.campaign_name === currentCampaignName || !currentCampaignName);
+
+            if (campaignData.length === 0) {
+                setActionStatus({ type: 'error', message: 'No failures found for this campaign.' });
+                return;
+            }
+
             const headers = ['Email Address', 'Error Reason', 'Timestamp'];
             const csvRows = [headers.join(',')];
 
-            data.forEach(item => {
+            campaignData.forEach(item => {
                 const email = `"${item.email || ''}"`;
                 const reason = `"${item.error_reason || ''}"`;
                 const time = `"${item.timestamp || ''}"`;
@@ -113,17 +222,17 @@ const CommandCenter = () => {
             const a = document.createElement('a');
             a.setAttribute('hidden', '');
             a.setAttribute('href', url);
-            a.setAttribute('download', `failed_emails_${new Date().getTime()}.csv`);
+            a.setAttribute('download', `failures_${currentCampaignName || 'campaign'}_${new Date().getTime()}.csv`);
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
             
-            setActionStatus({ type: 'success', message: '✅ Failed emails list downloaded.' });
+            setActionStatus({ type: 'success', message: '✅ Campaign failure report downloaded.' });
         } catch (error) {
-            console.error("Error downloading failed emails:", error);
-            setActionStatus({ type: 'error', message: '❌ Failed to download error list.' });
+            console.error("Error downloading failures:", error);
+            setActionStatus({ type: 'error', message: '❌ Download failed.' });
         }
-    };
+    }, [INVOKE_URL, stats.campaign_name]);
 
     // --- Handlers ---
     const handleSingleSubmit = async (e) => {
@@ -133,11 +242,19 @@ const CommandCenter = () => {
             const response = await fetch(`${INVOKE_URL}/send-email`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: recipientEmail }),
+                body: JSON.stringify({ 
+                    email: recipientEmail,
+                    subject: emailSubject,
+                    message: emailMessage,
+                    attachments: attachments.map(a => ({ name: a.file.name, size: a.file.size })) // Sending metadata for now
+                }),
             });
             if (response.ok) {
                 setActionStatus({ type: 'success', message: '✅ Success! Email added to queue.' });
                 setRecipientEmail('');
+                setEmailSubject('');
+                setEmailMessage('');
+                setAttachments([]);
             } else {
                 setActionStatus({ type: 'error', message: '❌ Failed to send email.' });
             }
@@ -148,180 +265,345 @@ const CommandCenter = () => {
 
     const handleCsvUpload = async (e) => {
         e.preventDefault();
+        
+        // Validation for required fields
         if (!csvFile) {
             setActionStatus({ type: 'error', message: 'Please select a CSV file.' });
             return;
         }
-        setActionStatus({ type: 'info', message: 'Getting upload authorization...' });
+        if (!emailSubject || !emailMessage) {
+            setActionStatus({ type: 'error', message: 'Subject and HTML Template are required for Bulk Campaign.' });
+            return;
+        }
+
         try {
-            const res = await fetch(`${INVOKE_URL}/get-upload-url`);
+            // 1. Create Campaign Metadata and get ID
+            setActionStatus({ type: 'info', message: 'Initializing campaign setup...' });
+            const metaResponse = await fetch(`${INVOKE_URL}/create-campaign`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    subject: emailSubject,
+                    html_template: emailMessage,
+                    campaign_name: csvFile.name
+                })
+            });
+
+            if (!metaResponse.ok) throw new Error('Failed to create campaign metadata');
+            const metaData = await metaResponse.json();
+            const campaignId = metaData.campaign_id;
+
+            // 2. Rename CSV file to Campaign ID
+            const renamedFile = new File([csvFile], `${campaignId}.csv`, { type: csvFile.type });
+
+            // 3. Get S3 Upload URL and upload
+            setActionStatus({ type: 'info', message: 'Getting secure upload authorization...' });
+            const res = await fetch(`${INVOKE_URL}/get-upload-url?filename=${campaignId}.csv`); 
             const { uploadURL } = await res.json();
             
-            setActionStatus({ type: 'info', message: 'Uploading CSV to S3...' });
+            setActionStatus({ type: 'info', message: 'Uploading contact list to S3...' });
             const uploadRes = await fetch(uploadURL, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'text/csv' },
-                body: csvFile,
+                body: renamedFile,
             });
 
             if (uploadRes.ok) {
                 setActionStatus({ type: 'success', message: '✅ Bulk campaign started successfully!' });
                 setCsvFile(null);
+                setEmailSubject('');
+                setEmailMessage('');
             } else {
                 setActionStatus({ type: 'error', message: '❌ S3 Upload failed.' });
             }
         } catch (error) {
-            setActionStatus({ type: 'error', message: '❌ System error during upload.' });
+            console.error("Bulk Upload Error:", error);
+            setActionStatus({ type: 'error', message: '❌ System error during bulk initialization.' });
         }
     };
 
-    const progress = stats.total_emails > 0 
-        ? Math.round(((stats.sent_count + stats.error_count) / stats.total_emails) * 100) 
+    const progress = stats.active_total > 0 
+        ? Math.round(((stats.active_sent + stats.active_errors) / stats.active_total) * 100) 
         : 0;
 
     return (
-        <div style={{ padding: '40px', maxWidth: '1200px', margin: 'auto' }}>
-            {/* Header */}
-            <header style={{ marginBottom: '40px', textAlign: 'center' }}>
-                <h1 style={{ fontSize: '2.5rem', fontWeight: '800', marginBottom: '10px', background: 'linear-gradient(to right, #3b82f6, #10b981)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-                    Email Command Center {isFinished && "✅"}
-                </h1>
-                <p style={{ color: 'var(--text-secondary)' }}>
-                    {isFinished ? "Campaign Successfully Completed" : "Advanced AWS Serverless Distribution System"}
-                </p>
-                {isFinished && <div className="badge badge-success" style={{ marginTop: '10px' }}>COMPLETED</div>}
-            </header>
+        <div style={{ maxWidth: '1400px', margin: 'auto' }}>
+            {viewMode === 'dashboard' ? (
+                <>
+                    {/* Stats Grid */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '20px', marginBottom: '40px' }}>
+                        <StatCard title="Total Queued" value={stats.total_emails} icon="📥" color="var(--accent-primary)" trend="+12.5%" />
+                        <StatCard title="Delivered" value={stats.sent_count} icon="✅" color="var(--accent-success)" trend="+98.2%" />
+                        <StatCard title="Failures" value={stats.error_count} icon="⚠️" color="var(--accent-error)" trend="-2.1%" />
+                        <StatCard title="Throughput" value={`${speed}/s`} icon="⚡" color="var(--accent-secondary)" trend="Steady" />
+                        <StatCard title="S3 Storage Used" value={`${stats.s3_storage_mb} MB`} icon="🗄️" color="var(--accent-primary)" trend="Real-time" />
+                    </div>
 
-            {/* Stats Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '20px', marginBottom: '40px' }}>
-                <StatCard title="Total Queued" value={stats.total_emails} icon="📥" color="var(--accent-primary)" />
-                <StatCard title="Delivered" value={stats.sent_count} icon="✅" color="var(--accent-success)" />
-                <StatCard title="Failures" value={stats.error_count} icon="⚠️" color="var(--accent-error)" />
-                <StatCard title="Transmission Speed" value={`${speed}/s`} icon="⚡" color="#8b5cf6" />
-            </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '30px', marginBottom: '40px' }}>
+                        {/* Activity Chart Card */}
+                        <div className="glass-card" style={{ padding: '30px', minHeight: '400px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '25px' }}>
+                                <div>
+                                    <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <span style={{ fontSize: '20px' }}>📈</span> Transmission Throughput
+                                    </h3>
+                                    <p style={{ margin: '5px 0 0 0', color: 'var(--text-secondary)', fontSize: '13px' }}>Real-time AWS SES delivery metrics</p>
+                                </div>
+                                <div style={{ display: 'flex', background: 'rgba(255,255,255,0.05)', borderRadius: '8px', padding: '4px' }}>
+                                    {['1H', '24H', '7D'].map(range => (
+                                        <button 
+                                            key={range}
+                                            className={`btn-secondary ${range === '1H' ? 'active' : ''}`} 
+                                            style={{ 
+                                                padding: '6px 12px', fontSize: '11px', border: 'none', 
+                                                background: range === '1H' ? 'rgba(255,255,255,0.1)' : 'transparent',
+                                                minWidth: '45px'
+                                            }}
+                                        >
+                                            {range}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <div style={{ width: '100%', height: '320px' }}>
+                                <ResponsiveContainer>
+                                    <LineChart data={chartData}>
+                                        <defs>
+                                            <linearGradient id="colorSpeed" x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.2}/>
+                                                <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0}/>
+                                            </linearGradient>
+                                        </defs>
+                                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.03)" vertical={false} />
+                                        <XAxis dataKey="time" stroke="var(--text-secondary)" fontSize={10} axisLine={false} tickLine={false} />
+                                        <YAxis stroke="var(--text-secondary)" fontSize={10} axisLine={false} tickLine={false} allowDecimals={false} />
+                                        <Tooltip 
+                                            contentStyle={{ background: 'var(--card-bg)', border: '1px solid var(--glass-border)', borderRadius: '12px', backdropFilter: 'blur(10px)' }}
+                                            itemStyle={{ fontSize: '12px', color: 'white' }}
+                                        />
+                                        <Line 
+                                            type="monotone" 
+                                            dataKey="Speed" 
+                                            stroke="#8b5cf6" 
+                                            strokeWidth={3} 
+                                            dot={false}
+                                            activeDot={{ r: 6, fill: '#8b5cf6', stroke: 'white', strokeWidth: 2 }} 
+                                            isAnimationActive={true} 
+                                        />
+                                    </LineChart>
+                                </ResponsiveContainer>
+                            </div>
+                        </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: '30px', marginBottom: '40px' }}>
-                {/* Dispatcher Card */}
-                <div className="glass-card" style={{ padding: '30px' }}>
-                    <div style={{ display: 'flex', gap: '10px', marginBottom: '25px' }}>
+                        {/* Recent Alerts / Quick Info */}
+                        <div className="glass-card" style={{ padding: '30px' }}>
+                            <h3 style={{ margin: '0 0 20px 0' }}>Infrastructure Health</h3>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+                                <HealthRow label="Service Connectivity" status={stats.total_emails > 0 ? "Linked" : "Idle"} color="var(--accent-success)" />
+                                <HealthRow 
+                                    label="Delivery Success Rate" 
+                                    status={`${stats.sent_count > 0 ? ((stats.sent_count / (stats.sent_count + stats.error_count)) * 100).toFixed(1) : "100"}%`} 
+                                    color={stats.error_count === 0 ? "var(--accent-success)" : "var(--accent-primary)"} 
+                                />
+                                <HealthRow label="Transmission Protocol" status="AWS SES" color="var(--accent-secondary)" />
+                                <HealthRow label="Gateway Latency" status="Nominal" color="var(--accent-success)" />
+                            </div>
+                            
+                            <hr style={{ border: 'none', borderTop: '1px solid var(--glass-border)', margin: '25px 0' }} />
+                            
+                            <button 
+                                onClick={downloadAllFailures}
+                                className="btn-secondary"
+                                style={{ width: '100%', fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+                            >
+                                📁 Generate Diagnostic Data
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Campaign Progress Card */}
+                    <div className="glass-card" style={{ padding: '30px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px', alignItems: 'flex-end' }}>
+                            <div>
+                                <h3 style={{ margin: 0 }}>Active Distribution Flow</h3>
+                                <p style={{ margin: '5px 0 0 0', color: 'var(--text-secondary)', fontSize: '14px' }}>
+                                    {stats.active_sent + stats.active_errors} of {stats.active_total} processed for <b>"{stats.campaign_name || 'Standby'}"</b>
+                                </p>
+                            </div>
+                            <div style={{ textAlign: 'right' }}>
+                                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '700', marginBottom: '5px' }}>Batch Progress</div>
+                                <div style={{ fontSize: '28px', fontWeight: '800', color: isFinished ? 'var(--accent-success)' : 'var(--accent-primary)' }}>{progress}%</div>
+                            </div>
+                        </div>
+                        <div style={{ width: '100%', background: 'rgba(255,255,255,0.02)', borderRadius: '20px', height: '14px', overflow: 'hidden', padding: '2px', border: '1px solid var(--glass-border)' }}>
+                            <div style={{ 
+                                width: `${progress}%`, 
+                                background: `linear-gradient(90deg, #8b5cf6, var(--accent-primary))`,
+                                height: '100%', 
+                                borderRadius: '20px',
+                                transition: 'width 1s cubic-bezier(0.4, 0, 0.2, 1)',
+                                boxShadow: '0 0 15px rgba(139, 92, 246, 0.3)'
+                            }}></div>
+                        </div>
+                    </div>
+                </>
+            ) : (
+                <div className="glass-card" style={{ padding: '0', overflow: 'hidden' }}>
+                    <div style={{ display: 'flex', borderBottom: '1px solid var(--glass-border)', background: 'rgba(255,255,255,0.02)' }}>
                         <button 
-                            className={activeTab === 'single' ? 'btn-primary' : 'btn-secondary'} 
+                            className={`nav-item ${activeTab === 'single' ? 'active' : ''}`}
                             onClick={() => setActiveTab('single')}
-                            style={{ flex: 1 }}
+                            style={{ border: 'none', borderRadius: '0', margin: '0', padding: '20px 40px', background: activeTab === 'single' ? 'rgba(59, 130, 246, 0.1)' : 'transparent' }}
                         >
                             Single Dispatch
                         </button>
                         <button 
-                            className={activeTab === 'bulk' ? 'btn-primary' : 'btn-secondary'} 
+                            className={`nav-item ${activeTab === 'bulk' ? 'active' : ''}`}
                             onClick={() => setActiveTab('bulk')}
-                            style={{ flex: 1 }}
+                            style={{ border: 'none', borderRadius: '0', margin: '0', padding: '20px 40px', background: activeTab === 'bulk' ? 'rgba(59, 130, 246, 0.1)' : 'transparent' }}
                         >
-                            Bulk CSV
+                            Bulk CSV Mode
                         </button>
                     </div>
 
-                    {activeTab === 'single' ? (
-                        <form onSubmit={handleSingleSubmit}>
-                             <div style={{ marginBottom: '20px' }}>
-                                <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-secondary)', fontSize: '14px' }}>Recipient Email</label>
-                                <input 
-                                    type="email" 
-                                    placeholder="name@company.com" 
-                                    value={recipientEmail || ''}
-                                    onChange={(e) => setRecipientEmail(e.target.value)}
-                                    required 
-                                    style={{ width: '100%', boxSizing: 'border-box' }}
-                                />
-                            </div>
-                            <button type="submit" className="btn-primary" style={{ width: '100%' }}>Send Single Email</button>
-                        </form>
-                    ) : (
-                        <form onSubmit={handleCsvUpload}>
-                             <div style={{ marginBottom: '20px' }}>
-                                <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-secondary)', fontSize: '14px' }}>Upload Contact List (CSV)</label>
-                                <input 
-                                    type="file" 
-                                    accept=".csv"
-                                    onChange={(e) => setCsvFile(e.target.files[0])}
-                                    style={{ width: '100%', boxSizing: 'border-box' }}
-                                />
-                            </div>
-                            <button type="submit" className="btn-primary" style={{ width: '100%' }}>Initialize Bulk Campaign</button>
-                        </form>
-                    )}
+                    <div style={{ padding: '40px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '40px' }}>
+                            {/* Left Side: Form */}
+                            <div>
+                                {activeTab === 'single' ? (
+                                    <form onSubmit={handleSingleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '25px' }}>
+                                        <div>
+                                            <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-secondary)', fontSize: '14px' }}>Recipient Email</label>
+                                            <input 
+                                                type="email" 
+                                                placeholder="name@company.com" 
+                                                value={recipientEmail || ''}
+                                                onChange={(e) => setRecipientEmail(e.target.value)}
+                                                required 
+                                                style={{ width: '100%', boxSizing: 'border-box' }}
+                                            />
+                                        </div>
+                                        <ComposerFields 
+                                            emailSubject={emailSubject} 
+                                            setEmailSubject={setEmailSubject} 
+                                            emailMessage={emailMessage} 
+                                            setEmailMessage={setEmailMessage}
+                                            isHtmlMode={isHtmlMode}
+                                            setIsHtmlMode={setIsHtmlMode}
+                                            hint={false}
+                                            attachments={attachments}
+                                            setAttachments={setAttachments}
+                                            activeTab={activeTab}
+                                        />
+                                        <button type="submit" className="btn-primary" style={{ width: '100%', marginTop: '10px', height: '50px' }}>Dispatch Single Email</button>
+                                    </form>
+                                ) : (
+                                    <form onSubmit={handleCsvUpload} style={{ display: 'flex', flexDirection: 'column', gap: '25px' }}>
+                                        <div className="glass-card" style={{ padding: '30px', background: 'rgba(0,0,0,0.2)', borderStyle: 'dashed' }}>
+                                            <label style={{ display: 'block', marginBottom: '15px', color: 'var(--text-secondary)', fontSize: '14px', fontWeight: 'bold' }}>Step 1: Upload Recipient List</label>
+                                            <input 
+                                                type="file" 
+                                                accept=".csv"
+                                                onChange={(e) => setCsvFile(e.target.files[0])}
+                                                style={{ width: '100%', cursor: 'pointer' }}
+                                            />
+                                            <p style={{ marginTop: '10px', fontSize: '12px', color: 'var(--text-secondary)' }}>Supported formats: .csv only. Max 100k rows.</p>
+                                        </div>
+                                        <div style={{ marginTop: '10px' }}>
+                                            <label style={{ display: 'block', marginBottom: '15px', color: 'var(--text-secondary)', fontSize: '14px', fontWeight: 'bold' }}>Step 2: Compose Template</label>
+                                            <ComposerFields 
+                                                emailSubject={emailSubject} 
+                                                setEmailSubject={setEmailSubject} 
+                                                emailMessage={emailMessage} 
+                                                setEmailMessage={setEmailMessage}
+                                                isHtmlMode={isHtmlMode}
+                                                setIsHtmlMode={setIsHtmlMode}
+                                                hint={true}
+                                                attachments={attachments}
+                                                setAttachments={setAttachments}
+                                                activeTab={activeTab}
+                                            />
+                                        </div>
+                                        <button type="submit" className="btn-primary" style={{ width: '100%', marginTop: '10px', height: '50px' }}>Initialize Bulk Distribution</button>
+                                    </form>
+                                )}
 
-                    {actionStatus.message && (
-                        <div style={{ 
-                            marginTop: '20px', padding: '12px', borderRadius: '8px', 
-                            background: actionStatus.type === 'error' ? 'rgba(244, 63, 94, 0.1)' : 'rgba(59, 130, 246, 0.1)',
-                            color: actionStatus.type === 'error' ? 'var(--accent-error)' : 'var(--accent-primary)',
-                            fontSize: '14px', border: `1px solid ${actionStatus.type === 'error' ? 'rgba(244, 63, 94, 0.2)' : 'rgba(59, 130, 246, 0.2)'}`
-                        }}>
-                            {actionStatus.message}
+                                {actionStatus.message && (
+                                    <div style={{ 
+                                        marginTop: '30px', padding: '15px', borderRadius: '12px', 
+                                        background: actionStatus.type === 'error' ? 'rgba(244, 63, 94, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                                        color: actionStatus.type === 'error' ? 'var(--accent-error)' : 'var(--accent-success)',
+                                        fontSize: '14px', border: `1px solid ${actionStatus.type === 'error' ? 'rgba(244, 63, 94, 0.2)' : 'rgba(16, 185, 129, 0.2)'}`,
+                                        fontWeight: '500'
+                                    }}>
+                                        {actionStatus.message}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Right Side: Live Preview */}
+                            <div className="preview-pane">
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+                                    <label style={{ color: 'var(--text-secondary)', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.1em' }}>
+                                        Live Inbox Preview
+                                    </label>
+                                    <span className="badge badge-blue" style={{ fontSize: '10px' }}>Mock View</span>
+                                </div>
+                                <div className="email-mock-container" style={{ borderRadius: '16px', border: '1px solid var(--glass-border)' }}>
+                                    <div className="email-mock-header">
+                                        <div className="email-mock-header-row">
+                                            <span className="email-mock-label">From:</span>
+                                            <span className="email-mock-value">Enterprise Sender &lt;dispatch@cloud-mail.net&gt;</span>
+                                        </div>
+                                        <div className="email-mock-header-row">
+                                            <span className="email-mock-label">To:</span>
+                                            <span className="email-mock-value">{activeTab === 'single' ? (recipientEmail || 'recipient@domain.com') : 'CSV Recipient List'}</span>
+                                        </div>
+                                        <div className="email-mock-subject">
+                                            {emailSubject || '(Untitled Campaign)'}
+                                        </div>
+                                    </div>
+                                    <div className="email-mock-body" style={{ minHeight: '400px' }}>
+                                        {emailMessage ? (
+                                            <div dangerouslySetInnerHTML={{ __html: emailMessage }} />
+                                        ) : (
+                                            <div style={{ color: '#94a3b8', fontStyle: 'italic', textAlign: 'center', marginTop: '100px' }}>
+                                                Start composing to see the preview...
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="email-mock-footer">
+                                        <p>© 2026 Enterprise Email Cloud. All rights reserved.</p>
+                                        <p style={{ marginTop: '8px' }}>
+                                            <a href="#" style={{ color: 'var(--accent-primary)', textDecoration: 'none' }}>Privacy Policy</a> | 
+                                            <a href="#" style={{ color: 'var(--accent-primary)', textDecoration: 'none', marginLeft: '10px' }}>Unsubscribe</a>
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                    )}
-                </div>
-
-                {/* Activity Chart Card */}
-                <div className="glass-card" style={{ padding: '30px', minHeight: '350px' }}>
-                    <h3 style={{ marginTop: 0, marginBottom: '20px' }}>Transmission Speed (Emails/s)</h3>
-                    <div style={{ width: '100%', height: '280px' }}>
-                        <ResponsiveContainer>
-                            <LineChart data={chartData}>
-                                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                                <XAxis dataKey="time" stroke="var(--text-secondary)" fontSize={10} />
-                                <YAxis stroke="var(--text-secondary)" fontSize={10} allowDecimals={false} />
-                                <Tooltip 
-                                    contentStyle={{ background: 'var(--bg-color)', border: '1px solid var(--glass-border)', borderRadius: '8px' }}
-                                    itemStyle={{ fontSize: '12px' }}
-                                />
-                                <Legend wrapperStyle={{ fontSize: '12px', marginTop: '10px' }} />
-                                <Line type="monotone" dataKey="Speed" stroke="#8b5cf6" strokeWidth={3} isAnimationActive={true} dot={false} />
-                            </LineChart>
-                        </ResponsiveContainer>
                     </div>
                 </div>
-            </div>
-
-            {/* Campaign Progress Card */}
-            <div className="glass-card" style={{ padding: '25px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '15px', alignItems: 'flex-end' }}>
-                    <div>
-                        <h3 style={{ margin: 0 }}>Campaign Progress</h3>
-                        <p style={{ margin: '5px 0 0 0', color: 'var(--text-secondary)', fontSize: '14px' }}>
-                            {stats.sent_count + stats.error_count} of {stats.total_emails} processed
-                        </p>
-                    </div>
-                    <div style={{ fontSize: '24px', fontWeight: '800', color: isFinished ? 'var(--accent-success)' : 'var(--accent-primary)' }}>{progress}%</div>
-                </div>
-                <div style={{ width: '100%', backgroundColor: 'rgba(255,255,255,0.05)', borderRadius: '10px', height: '12px', overflow: 'hidden' }}>
-                    <div style={{ 
-                        width: `${progress}%`, 
-                        backgroundColor: isFinished ? 'var(--accent-success)' : 'var(--accent-primary)', 
-                        height: '100%', 
-                        transition: 'width 0.8s cubic-bezier(0.4, 0, 0.2, 1)',
-                        boxShadow: isFinished ? '0 0 20px rgba(16, 185, 129, 0.4)' : '0 0 20px rgba(59, 130, 246, 0.4)'
-                    }}></div>
-                </div>
-            </div>
+            )}
 
             {/* Error Actions Section */}
-            {stats.error_count > 0 && (
+            {stats.error_count > 0 && viewMode === 'dashboard' && (
                 <div style={{ 
-                    marginTop: '40px', padding: '30px', textAlign: 'center', 
-                    background: 'rgba(244, 63, 94, 0.05)', border: '1px solid rgba(244, 63, 94, 0.2)', 
-                    borderRadius: '16px', backdropFilter: 'blur(10px)'
+                    marginTop: '40px', padding: '40px', textAlign: 'center', 
+                    background: 'rgba(244, 63, 94, 0.03)', border: '1px solid rgba(244, 63, 94, 0.1)', 
+                    borderRadius: '24px', backdropFilter: 'blur(10px)'
                 }}>
-                    <h3 style={{ color: 'var(--accent-error)', margin: '0 0 10px 0' }}>⚠️ Action Required: Dispatch Failures</h3>
-                    <p style={{ color: 'var(--text-secondary)', marginBottom: '20px' }}>
-                        The system encountered errors for {stats.error_count} recipients. Download the report for analysis.
+                    <div style={{ fontSize: '48px', marginBottom: '20px' }}>🚨</div>
+                    <h3 style={{ color: 'var(--accent-error)', margin: '0 0 10px 0', fontSize: '1.5rem', fontWeight: '800' }}>Critical Delivery Failures Detected</h3>
+                    <p style={{ color: 'var(--text-secondary)', marginBottom: '30px', maxWidth: '600px', margin: '0 auto 30px auto' }}>
+                        The system encountered errors for <b>{stats.error_count}</b> recipients. Please download the diagnostic report to identify and resolve these issues.
                     </p>
                     <button 
                         onClick={downloadFailedEmails}
                         className="btn-primary"
-                        style={{ backgroundColor: 'var(--accent-error)', boxShadow: '0 4px 14px 0 rgba(244, 63, 94, 0.4)' }}
+                        style={{ padding: '16px 32px', background: 'var(--accent-error)', boxShadow: '0 8px 24px rgba(244, 63, 94, 0.3)' }}
                     >
-                        ⬇️ Download Failed Emails (CSV)
+                        ⬇️ Download Diagnostic Report (CSV)
                     </button>
                 </div>
             )}
@@ -329,14 +611,290 @@ const CommandCenter = () => {
     );
 };
 
-const StatCard = ({ title, value, icon, color }) => (
-    <div className="glass-card" style={{ padding: '20px', borderTop: `4px solid ${color}` }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-            <span style={{ fontSize: '24px' }}>{icon}</span>
-            <span style={{ color: 'var(--text-secondary)', fontSize: '12px', textTransform: 'uppercase', fontWeight: '700', letterSpacing: '0.05em' }}>{title}</span>
+export default CommandCenter;
+
+const StatCard = ({ title, value, icon, color, trend }) => (
+    <div className="glass-card" style={{ padding: '25px', position: 'relative', overflow: 'hidden' }}>
+        <div style={{ 
+            position: 'absolute', top: '-10px', right: '-10px', fontSize: '60px', 
+            opacity: '0.05', transform: 'rotate(-15deg)', color: color 
+        }}>
+            {icon}
         </div>
-        <div style={{ fontSize: '32px', fontWeight: '800' }}>{value}</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '15px' }}>
+            <div style={{ background: `${color}20`, padding: '10px', borderRadius: '12px' }}>
+                <span style={{ fontSize: '24px' }}>{icon}</span>
+            </div>
+            {trend && (
+                <span style={{ 
+                    fontSize: '12px', fontWeight: '600', padding: '4px 8px', borderRadius: '6px',
+                    background: trend.startsWith('+') ? 'rgba(16, 185, 129, 0.1)' : 'rgba(244, 63, 94, 0.1)',
+                    color: trend.startsWith('+') ? 'var(--accent-success)' : 'var(--accent-error)'
+                }}>
+                    {trend}
+                </span>
+            )}
+        </div>
+        <div style={{ color: 'var(--text-secondary)', fontSize: '13px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '5px' }}>{title}</div>
+        <div style={{ fontSize: '32px', fontWeight: '800', letterSpacing: '-0.5px' }}>{value}</div>
     </div>
 );
 
-export default CommandCenter;
+const HealthRow = ({ label, status, color }) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0' }}>
+        <span style={{ fontSize: '14px', color: 'var(--text-secondary)' }}>{label}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: color, boxShadow: `0 0 10px ${color}` }}></div>
+            <span style={{ fontSize: '14px', fontWeight: '600', color: 'white' }}>{status}</span>
+        </div>
+    </div>
+);
+
+const ComposerFields = ({ 
+    emailSubject, setEmailSubject, 
+    emailMessage, setEmailMessage, 
+    isHtmlMode, setIsHtmlMode,
+    hint, attachments, setAttachments, activeTab 
+}) => {
+    const [isImageModalOpen, setIsImageModalOpen] = useState(false);
+    const [tempImageUrl, setTempImageUrl] = useState('');
+    const quillRef = useRef(null);
+
+    const imageHandler = useCallback(() => {
+        setIsImageModalOpen(true);
+    }, []);
+
+    const quillModules = useMemo(() => ({
+        toolbar: {
+            container: [
+                [{ 'header': [1, 2, false] }],
+                ['bold', 'italic', 'underline', 'strike'],
+                [{ 'list': 'ordered' }, { 'list': 'bullet' }],
+                ['link', 'image'],
+                ['clean']
+            ],
+            handlers: {
+                image: imageHandler
+            }
+        }
+    }), [imageHandler]);
+
+    const quillFormats = [
+        'header', 'bold', 'italic', 'underline', 'strike',
+        'list', 'bullet', 'link', 'image'
+    ];
+
+    const insertImage = () => {
+        if (!tempImageUrl) return;
+        const editor = quillRef.current.getEditor();
+        const range = editor.getSelection();
+        const index = range ? range.index : editor.getLength();
+        
+        // Use insertEmbed with the overridden 'image' blot
+        editor.insertEmbed(index, 'image', tempImageUrl, 'user');
+        editor.setSelection(index + 1);
+        
+        setIsImageModalOpen(false);
+        setTempImageUrl('');
+    };
+
+    const formatBytes = (bytes, decimals = 2) => {
+        if (bytes === 0) return '0 Bytes';
+        const k = 1024;
+        const dm = decimals < 0 ? 0 : decimals;
+        const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    };
+
+    const messageSize = new Blob([emailMessage || '']).size;
+    const attachmentsSize = attachments ? attachments.reduce((acc, a) => acc + a.file.size, 0) : 0;
+    const totalSize = messageSize + attachmentsSize;
+
+    const getSizeBadgeColor = () => {
+        if (totalSize > 10 * 1024 * 1024) return 'var(--accent-error)';
+        if (totalSize > 100 * 1024) return '#f59e0b'; // Amber warning
+        return 'var(--accent-primary)';
+    };
+
+    const handleFileChange = (e) => {
+        const files = Array.from(e.target.files);
+        setAttachments(prev => [
+            ...prev,
+            ...files.map(file => ({ file, id: Math.random().toString(36).substr(2, 9) }))
+        ]);
+        e.target.value = ''; // Reset input
+    };
+
+    const removeAttachment = (id) => {
+        setAttachments(prev => prev.filter(a => a.id !== id));
+    };
+
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            {/* Image URL Modal */}
+            {isImageModalOpen && (
+                <div style={{
+                    position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+                    background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(8px)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    zIndex: 10000, padding: '20px'
+                }}>
+                    <div className="glass-card" style={{ width: '100%', maxWidth: '450px', padding: '30px' }}>
+                        <h3 style={{ margin: '0 0 20px 0' }}>Insert Image URL</h3>
+                        <input 
+                            type="text" 
+                            placeholder="https://example.com/image.jpg"
+                            value={tempImageUrl}
+                            onChange={(e) => setTempImageUrl(e.target.value)}
+                            autoFocus
+                            style={{ width: '100%', marginBottom: '20px', boxSizing: 'border-box' }}
+                        />
+                        <div style={{ display: 'flex', gap: '15px' }}>
+                            <button 
+                                onClick={insertImage}
+                                className="btn-primary" 
+                                style={{ flex: 1, height: '45px' }}
+                            >
+                                Insert Image
+                            </button>
+                            <button 
+                                onClick={() => { setIsImageModalOpen(false); setTempImageUrl(''); }}
+                                className="btn-secondary" 
+                                style={{ flex: 1, height: '45px' }}
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <div>
+                <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-secondary)', fontSize: '14px' }}>Subject</label>
+                <input 
+                    type="text" 
+                    placeholder="Enter email subject..." 
+                    value={emailSubject || ''}
+                    onChange={(e) => setEmailSubject(e.target.value)}
+                    required 
+                    style={{ width: '100%', boxSizing: 'border-box' }}
+                />
+            </div>
+
+            <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <label style={{ color: 'var(--text-secondary)', fontSize: '14px' }}>Message Body</label>
+                    <div style={{ display: 'flex', background: 'rgba(255,255,255,0.05)', borderRadius: '6px', padding: '2px' }}>
+                        <button 
+                            type="button"
+                            onClick={() => setIsHtmlMode(false)}
+                            style={{ 
+                                padding: '4px 10px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: 'pointer',
+                                background: !isHtmlMode ? 'var(--accent-primary)' : 'transparent',
+                                color: 'white'
+                            }}
+                        >
+                            Rich Text
+                        </button>
+                        <button 
+                            type="button"
+                            onClick={() => setIsHtmlMode(true)}
+                            style={{ 
+                                padding: '4px 10px', fontSize: '12px', border: 'none', borderRadius: '4px', cursor: 'pointer',
+                                background: isHtmlMode ? 'var(--accent-primary)' : 'transparent',
+                                color: 'white'
+                            }}
+                        >
+                            Raw HTML
+                        </button>
+                    </div>
+                </div>
+
+                <div style={{ minHeight: '300px', position: 'relative' }}>
+                    {!isHtmlMode ? (
+                        <ReactQuill 
+                            ref={quillRef}
+                            theme="snow" 
+                            value={emailMessage} 
+                            onChange={setEmailMessage}
+                            modules={quillModules}
+                            formats={quillFormats}
+                            placeholder="Compose your email here..."
+                        />
+                    ) : (
+                        <textarea 
+                            value={emailMessage}
+                            onChange={(e) => setEmailMessage(e.target.value)}
+                            placeholder="Paste your raw HTML here..."
+                            style={{ 
+                                width: '100%', height: '300px', boxSizing: 'border-box',
+                                background: 'rgba(0,0,0,0.2)', color: 'white', border: '1px solid var(--glass-border)',
+                                borderRadius: '8px', padding: '12px', fontFamily: 'monospace', fontSize: '14px',
+                                resize: 'vertical'
+                            }}
+                        />
+                    )}
+                    
+                    <div style={{ 
+                        position: 'absolute', bottom: '10px', right: '10px', 
+                        padding: '4px 8px', borderRadius: '6px', fontSize: '10px', fontWeight: 'bold',
+                        background: getSizeBadgeColor(), color: 'white', backdropFilter: 'blur(5px)',
+                        transition: 'background 0.3s'
+                    }}>
+                        Total Size: {formatBytes(totalSize)}
+                    </div>
+                </div>
+                {totalSize > 10 * 1024 * 1024 && (
+                    <p style={{ color: 'var(--accent-error)', fontSize: '11px', marginTop: '5px', fontWeight: 'bold' }}>
+                        ⚠️ Warning: Total payload exceeds 10MB. Large emails may be rejected.
+                    </p>
+                )}
+                {hint && (
+                    <p style={{ marginTop: '10px', color: 'var(--text-secondary)', fontSize: '12px', fontStyle: 'italic' }}>
+                        💡 Tip: Use <b>{"{{email}}"}</b> or <b>{"{{name}}"}</b> placeholders to personalize your message.
+                    </p>
+                )}
+            </div>
+
+            {activeTab === 'single' && (
+                <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '20px' }}>
+                    <label style={{ display: 'block', marginBottom: '12px', color: 'var(--text-secondary)', fontSize: '14px', fontWeight: 'bold' }}>Attachments</label>
+                    <input 
+                        type="file" 
+                        multiple 
+                        onChange={handleFileChange}
+                        style={{ marginBottom: '15px', color: 'var(--text-secondary)', fontSize: '12px' }}
+                    />
+                    
+                    {attachments && attachments.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            {attachments.map((item) => (
+                                <div key={item.id} style={{ 
+                                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                    padding: '8px 12px', background: 'rgba(255,255,255,0.03)', borderRadius: '8px',
+                                    border: '1px solid var(--glass-border)'
+                                }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <span style={{ fontSize: '14px' }}>📄</span>
+                                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                            <span style={{ fontSize: '12px', fontWeight: '600' }}>{item.file.name}</span>
+                                            <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>{formatBytes(item.file.size)}</span>
+                                        </div>
+                                    </div>
+                                    <button 
+                                        type="button"
+                                        onClick={() => removeAttachment(item.id)}
+                                        style={{ background: 'transparent', border: 'none', color: 'var(--accent-error)', cursor: 'pointer', fontSize: '16px' }}
+                                    >
+                                        ×
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+};

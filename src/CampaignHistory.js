@@ -14,6 +14,7 @@ const CampaignHistory = () => {
 
     const fetchHistory = async () => {
         try {
+            setLoading(true);
             const response = await fetch(HISTORY_API_URL);
             const data = await response.json();
             setCampaigns(data || []);
@@ -24,12 +25,41 @@ const CampaignHistory = () => {
         }
     };
 
+    const handleDelete = async (campaignId) => {
+        if (!window.confirm("Are you sure you want to delete this campaign record? This action cannot be undone.")) return;
+        
+        try {
+            const response = await fetch(`${HISTORY_API_URL}?campaign_id=${campaignId}`, {
+                method: 'DELETE'
+            });
+            
+            if (response.ok) {
+                setCampaigns(prev => prev.filter(c => c.id !== campaignId));
+            } else {
+                alert("Failed to delete record from AWS.");
+            }
+        } catch (error) {
+            console.error("Delete error:", error);
+            alert("Connection error during deletion.");
+        }
+    };
+
+    const getStatusBadge = (camp) => {
+        const processed = camp.sent_count + camp.error_count;
+        const total = camp.total_emails || 0;
+        
+        if (total === 0) return { label: 'Empty', class: 'badge-blue' };
+        if (processed < total) return { label: 'In Progress', class: 'badge-blue' };
+        if (camp.error_count > 0 && camp.sent_count === 0) return { label: 'Failed', class: 'badge-error' };
+        if (camp.error_count > (total * 0.5)) return { label: 'Issues Detected', class: 'badge-error' };
+        return { label: 'Success', class: 'badge-success' };
+    };
+
     const downloadErrors = async (campaignId) => {
+        // ... (existing logic)
         try {
             const response = await fetch(FAILED_API_URL);
             const data = await response.json();
-            
-            // Filtering errors for the specific campaign
             const campaignErrors = data.filter(item => item.campaign_id === campaignId);
             
             if (campaignErrors.length === 0) {
@@ -39,16 +69,11 @@ const CampaignHistory = () => {
 
             const headers = ['Email Address', 'Error Reason', 'Timestamp'];
             const csvRows = [headers.join(',')];
-
             campaignErrors.forEach(item => {
-                const email = `"${item.email || ''}"`;
-                const reason = `"${item.error_reason || ''}"`;
-                const time = `"${item.timestamp || ''}"`;
-                csvRows.push([email, reason, time].join(','));
+                csvRows.push([`"${item.email || ''}"`, `"${item.error_reason || ''}"`, `"${item.timestamp || ''}"`].join(','));
             });
 
-            const csvString = csvRows.join('\n');
-            const blob = new Blob([csvString], { type: 'text/csv' });
+            const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.setAttribute('hidden', '');
@@ -57,14 +82,12 @@ const CampaignHistory = () => {
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-
         } catch (error) {
             console.error("Error downloading errors:", error);
-            alert("Failed to download errors. Please try again.");
         }
     };
 
-    if (loading) return (
+    if (loading && campaigns.length === 0) return (
         <div style={{ padding: '60px', textAlign: 'center', color: 'var(--text-secondary)' }}>
             <div className="loader" style={{ marginBottom: '20px' }}>⏳</div>
             <p style={{ fontSize: '18px', fontWeight: '600' }}>Synchronizing Campaign History...</p>
@@ -77,13 +100,11 @@ const CampaignHistory = () => {
                 <h2 style={{ margin: 0, fontSize: '1.8rem', fontWeight: '800', background: 'linear-gradient(to right, #3b82f6, #8b5cf6)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
                     🗄️ Campaign Ledger
                 </h2>
-                <button 
-                    onClick={fetchHistory} 
-                    className="btn-secondary" 
-                    style={{ padding: '8px 16px', fontSize: '13px' }}
-                >
-                    🔄 Refresh Records
-                </button>
+                <div style={{ display: 'flex', gap: '10px' }}>
+                    <button onClick={fetchHistory} className="btn-secondary" style={{ padding: '8px 16px', fontSize: '13px' }}>
+                        🔄 Refresh
+                    </button>
+                </div>
             </div>
             
             <div style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid var(--glass-border)' }}>
@@ -91,10 +112,8 @@ const CampaignHistory = () => {
                     <thead>
                         <tr style={{ background: 'rgba(255, 255, 255, 0.03)', color: 'var(--text-secondary)', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                             <th style={thStyle}>Date & Time</th>
-                            <th style={thStyle}>Campaign Name / ID</th>
-                            <th style={thStyle}>Total</th>
-                            <th style={thStyle}>Sent</th>
-                            <th style={thStyle}>Failed</th>
+                            <th style={thStyle}>Campaign Details</th>
+                            <th style={thStyle}>Stats</th>
                             <th style={thStyle}>Status</th>
                             <th style={thStyle}>Actions</th>
                         </tr>
@@ -102,41 +121,58 @@ const CampaignHistory = () => {
                     <tbody>
                         {campaigns.map((camp, index) => {
                             const date = new Date(camp.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-                            const isComplete = (camp.sent_count + camp.error_count) >= camp.total_emails && camp.total_emails > 0;
+                            const status = getStatusBadge(camp);
                             
                             return (
                                 <tr key={index} style={{ borderBottom: '1px solid var(--glass-border)', transition: 'background 0.2s' }}>
                                     <td style={tdStyle}>{date !== 'Invalid Date' ? date : 'N/A'}</td>
                                     <td style={tdStyle}>
                                         <div style={{ fontWeight: '600', color: 'var(--text-primary)' }}>{camp.campaign_name || camp.id}</div>
-                                        {camp.campaign_name && <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>{camp.id}</div>}
+                                        <div style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>ID: {camp.id}</div>
                                     </td>
-                                    <td style={tdStyle}>{camp.total_emails}</td>
-                                    <td style={tdStyle}><span style={{ color: 'var(--accent-success)', fontWeight: '700' }}>{camp.sent_count}</span></td>
-                                    <td style={tdStyle}><span style={{ color: 'var(--accent-error)', fontWeight: '700' }}>{camp.error_count}</span></td>
                                     <td style={tdStyle}>
-                                        <span className={`badge ${isComplete ? 'badge-success' : 'badge-blue'}`}>
-                                            {isComplete ? 'Finalized' : 'Processing'}
+                                        <div style={{ fontSize: '12px' }}>
+                                            <span style={{ color: 'var(--text-secondary)' }}>Total:</span> {camp.total_emails} <br/>
+                                            <span style={{ color: 'var(--accent-success)' }}>Sent:</span> {camp.sent_count} <br/>
+                                            <span style={{ color: 'var(--accent-error)' }}>Fail:</span> {camp.error_count}
+                                        </div>
+                                    </td>
+                                    <td style={tdStyle}>
+                                        <span className={`badge ${status.class}`}>
+                                            {status.label}
                                         </span>
                                     </td>
                                     <td style={tdStyle}>
-                                        {camp.error_count > 0 && (
+                                        <div style={{ display: 'flex', gap: '8px' }}>
+                                            {camp.error_count > 0 && (
+                                                <button 
+                                                    onClick={() => downloadErrors(camp.id)}
+                                                    className="btn-secondary"
+                                                    style={{ padding: '6px 12px', fontSize: '11px', color: 'var(--accent-error)', borderColor: 'rgba(244, 63, 94, 0.2)' }}
+                                                >
+                                                    ⬇️ Report
+                                                </button>
+                                            )}
                                             <button 
-                                                onClick={() => downloadErrors(camp.id)}
+                                                onClick={() => handleDelete(camp.id)}
                                                 className="btn-secondary"
-                                                style={{ padding: '6px 12px', fontSize: '11px', color: 'var(--accent-error)', borderColor: 'rgba(244, 63, 94, 0.2)' }}
+                                                style={{ padding: '6px 12px', fontSize: '11px', color: 'rgba(255,255,255,0.4)', border: 'none' }}
                                             >
-                                                ⬇️ Export Failures
+                                                🗑️ Delete
                                             </button>
-                                        )}
+                                        </div>
                                     </td>
                                 </tr>
                             );
                         })}
                         {campaigns.length === 0 && (
                             <tr>
-                                <td colSpan="7" style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>
-                                    No archive records found. Start a campaign to see it here.
+                                <td colSpan="5" style={{ textAlign: 'center', padding: '80px 40px' }}>
+                                    <div style={{ fontSize: '48px', marginBottom: '20px', opacity: 0.3 }}>📂</div>
+                                    <h3 style={{ margin: '0 0 10px 0', color: 'var(--text-primary)' }}>No Campaigns Found</h3>
+                                    <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '14px' }}>
+                                        Archives are currently empty. Upload a CSV at the dashboard <br/> to initialize your first distribution.
+                                    </p>
                                 </td>
                             </tr>
                         )}
