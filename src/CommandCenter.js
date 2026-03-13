@@ -45,7 +45,6 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
     const [emailMessage, setEmailMessage] = useState('');
     const [isHtmlMode, setIsHtmlMode] = useState(false);
     const [csvFile, setCsvFile] = useState(null);
-    const [attachments, setAttachments] = useState([]);
     const [actionStatus, setActionStatus] = useState({ type: '', message: '' });
     const [activeTab, setActiveTab] = useState('single');
 
@@ -245,8 +244,7 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                 body: JSON.stringify({ 
                     email: recipientEmail,
                     subject: emailSubject,
-                    message: emailMessage,
-                    attachments: attachments.map(a => ({ name: a.file.name, size: a.file.size })) // Sending metadata for now
+                    message: emailMessage
                 }),
             });
             if (response.ok) {
@@ -254,7 +252,6 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                 setRecipientEmail('');
                 setEmailSubject('');
                 setEmailMessage('');
-                setAttachments([]);
             } else {
                 setActionStatus({ type: 'error', message: '❌ Failed to send email.' });
             }
@@ -491,8 +488,6 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                                             isHtmlMode={isHtmlMode}
                                             setIsHtmlMode={setIsHtmlMode}
                                             hint={false}
-                                            attachments={attachments}
-                                            setAttachments={setAttachments}
                                             activeTab={activeTab}
                                         />
                                         <button type="submit" className="btn-primary" style={{ width: '100%', marginTop: '10px', height: '50px' }}>Dispatch Single Email</button>
@@ -519,8 +514,6 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                                                 isHtmlMode={isHtmlMode}
                                                 setIsHtmlMode={setIsHtmlMode}
                                                 hint={true}
-                                                attachments={attachments}
-                                                setAttachments={setAttachments}
                                                 activeTab={activeTab}
                                             />
                                         </div>
@@ -654,7 +647,7 @@ const ComposerFields = ({
     emailSubject, setEmailSubject, 
     emailMessage, setEmailMessage, 
     isHtmlMode, setIsHtmlMode,
-    hint, attachments, setAttachments, activeTab 
+    hint, activeTab 
 }) => {
     const [isImageModalOpen, setIsImageModalOpen] = useState(false);
     const [tempImageUrl, setTempImageUrl] = useState('');
@@ -708,8 +701,7 @@ const ComposerFields = ({
     };
 
     const messageSize = new Blob([emailMessage || '']).size;
-    const attachmentsSize = attachments ? attachments.reduce((acc, a) => acc + a.file.size, 0) : 0;
-    const totalSize = messageSize + attachmentsSize;
+    const totalSize = messageSize;
 
     const getSizeBadgeColor = () => {
         if (totalSize > 10 * 1024 * 1024) return 'var(--accent-error)';
@@ -717,18 +709,6 @@ const ComposerFields = ({
         return 'var(--accent-primary)';
     };
 
-    const handleFileChange = (e) => {
-        const files = Array.from(e.target.files);
-        setAttachments(prev => [
-            ...prev,
-            ...files.map(file => ({ file, id: Math.random().toString(36).substr(2, 9) }))
-        ]);
-        e.target.value = ''; // Reset input
-    };
-
-    const removeAttachment = (id) => {
-        setAttachments(prev => prev.filter(a => a.id !== id));
-    };
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -856,45 +836,6 @@ const ComposerFields = ({
                     </p>
                 )}
             </div>
-
-            {activeTab === 'single' && (
-                <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '20px' }}>
-                    <label style={{ display: 'block', marginBottom: '12px', color: 'var(--text-secondary)', fontSize: '14px', fontWeight: 'bold' }}>Attachments</label>
-                    <input 
-                        type="file" 
-                        multiple 
-                        onChange={handleFileChange}
-                        style={{ marginBottom: '15px', color: 'var(--text-secondary)', fontSize: '12px' }}
-                    />
-                    
-                    {attachments && attachments.length > 0 && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            {attachments.map((item) => (
-                                <div key={item.id} style={{ 
-                                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                                    padding: '8px 12px', background: 'rgba(255,255,255,0.03)', borderRadius: '8px',
-                                    border: '1px solid var(--glass-border)'
-                                }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                        <span style={{ fontSize: '14px' }}>📄</span>
-                                        <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                            <span style={{ fontSize: '12px', fontWeight: '600' }}>{item.file.name}</span>
-                                            <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>{formatBytes(item.file.size)}</span>
-                                        </div>
-                                    </div>
-                                    <button 
-                                        type="button"
-                                        onClick={() => removeAttachment(item.id)}
-                                        style={{ background: 'transparent', border: 'none', color: 'var(--accent-error)', cursor: 'pointer', fontSize: '16px' }}
-                                    >
-                                        ×
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
-            )}
         </div>
     );
 };
