@@ -25,7 +25,14 @@ if (Quill) {
     Quill.register(StyledImage, true);
 }
 
-const CommandCenter = ({ viewMode = 'dashboard' }) => {
+const CommandCenter = ({ 
+    viewMode = 'dashboard',
+    emailSubject,
+    setEmailSubject,
+    emailMessage,
+    setEmailMessage,
+    campaigns = []
+}) => {
     // Stats State with defensive defaults
     const [stats, setStats] = useState({ 
         total_emails: 0, 
@@ -40,9 +47,8 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
     const previousSentRef = useRef(0);
 
     // Form States - Initialized with empty strings to avoid uncontrolled warning
+    // Form States - Handled via props from App.js for reuse logic
     const [recipientEmail, setRecipientEmail] = useState('');
-    const [emailSubject, setEmailSubject] = useState('');
-    const [emailMessage, setEmailMessage] = useState('');
     const [isHtmlMode, setIsHtmlMode] = useState(false);
     const [csvFile, setCsvFile] = useState(null);
     const [actionStatus, setActionStatus] = useState({ type: '', message: '' });
@@ -319,6 +325,15 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
         }
     };
 
+    const handleReuseCampaign = (campaign) => {
+        // Since we are already in CommandCenter, we just update the props
+        setEmailSubject(campaign.subject?.S || campaign.subject || '');
+        setEmailMessage(campaign.html_template?.S || campaign.html_template || '');
+        
+        // Smooth scroll to top
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
     const progress = stats.active_total > 0 
         ? Math.round(((stats.active_sent + stats.active_errors) / stats.active_total) * 100) 
         : 0;
@@ -489,6 +504,7 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                                             setIsHtmlMode={setIsHtmlMode}
                                             hint={false}
                                             activeTab={activeTab}
+                                            campaigns={campaigns}
                                         />
                                         <button type="submit" className="btn-primary" style={{ width: '100%', marginTop: '10px', height: '50px' }}>Dispatch Single Email</button>
                                     </form>
@@ -515,6 +531,7 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                                                 setIsHtmlMode={setIsHtmlMode}
                                                 hint={true}
                                                 activeTab={activeTab}
+                                                campaigns={campaigns}
                                             />
                                         </div>
                                         <button type="submit" className="btn-primary" style={{ width: '100%', marginTop: '10px', height: '50px' }}>Initialize Bulk Distribution</button>
@@ -546,7 +563,7 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                                     <div className="email-mock-header">
                                         <div className="email-mock-header-row">
                                             <span className="email-mock-label">From:</span>
-                                            <span className="email-mock-value">Enterprise Sender &lt;dispatch@cloud-mail.net&gt;</span>
+                                            <span className="email-mock-value">hello@pasindubanuka.dev</span>
                                         </div>
                                         <div className="email-mock-header-row">
                                             <span className="email-mock-label">To:</span>
@@ -598,6 +615,11 @@ const CommandCenter = ({ viewMode = 'dashboard' }) => {
                     >
                         ⬇️ Download Diagnostic Report (CSV)
                     </button>
+                    <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'center', gap: '15px' }}>
+                          <p style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>
+                             💡 Tip: Use the <b>Smart Suggestions</b> in the composer to reuse past templates.
+                          </p>
+                     </div>
                 </div>
             )}
         </div>
@@ -647,11 +669,23 @@ const ComposerFields = ({
     emailSubject, setEmailSubject, 
     emailMessage, setEmailMessage, 
     isHtmlMode, setIsHtmlMode,
-    hint, activeTab 
+    hint, activeTab,
+    campaigns = []
 }) => {
     const [isImageModalOpen, setIsImageModalOpen] = useState(false);
     const [tempImageUrl, setTempImageUrl] = useState('');
+    const [activeSuggestionField, setActiveSuggestionField] = useState(null); // 'subject' or 'message'
     const quillRef = useRef(null);
+
+    const recentCampaigns = useMemo(() => {
+        return campaigns.slice(0, 3);
+    }, [campaigns]);
+
+    const handleSelectSuggestion = (camp) => {
+        setEmailSubject(camp.subject?.S || camp.subject || '');
+        setEmailMessage(camp.html_template?.S || camp.html_template || '');
+        setActiveSuggestionField(null);
+    };
 
     const imageHandler = useCallback(() => {
         setIsImageModalOpen(true);
@@ -750,16 +784,28 @@ const ComposerFields = ({
                 </div>
             )}
 
-            <div>
+            <div style={{ position: 'relative' }}>
                 <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-secondary)', fontSize: '14px' }}>Subject</label>
                 <input 
                     type="text" 
                     placeholder="Enter email subject..." 
                     value={emailSubject || ''}
-                    onChange={(e) => setEmailSubject(e.target.value)}
+                    onChange={(e) => {
+                        setEmailSubject(e.target.value);
+                        setActiveSuggestionField(null);
+                    }}
+                    onFocus={() => setActiveSuggestionField('subject')}
+                    onBlur={() => setTimeout(() => setActiveSuggestionField(null), 200)}
                     required 
                     style={{ width: '100%', boxSizing: 'border-box' }}
                 />
+                {activeSuggestionField === 'subject' && recentCampaigns.length > 0 && (
+                    <SmartSuggestions 
+                        data={recentCampaigns} 
+                        type="subject" 
+                        onSelect={handleSelectSuggestion} 
+                    />
+                )}
             </div>
 
             <div>
@@ -792,20 +838,42 @@ const ComposerFields = ({
                 </div>
 
                 <div style={{ minHeight: '300px', position: 'relative' }}>
-                    {!isHtmlMode ? (
-                        <ReactQuill 
-                            ref={quillRef}
-                            theme="snow" 
-                            value={emailMessage} 
-                            onChange={setEmailMessage}
-                            modules={quillModules}
-                            formats={quillFormats}
-                            placeholder="Compose your email here..."
+                    {activeSuggestionField === 'message' && recentCampaigns.length > 0 && (
+                        <SmartSuggestions 
+                            data={recentCampaigns} 
+                            type="message" 
+                            onSelect={handleSelectSuggestion} 
                         />
+                    )}
+
+                    {!isHtmlMode ? (
+                        <div onFocus={() => setActiveSuggestionField('message')} onBlur={() => setTimeout(() => setActiveSuggestionField(null), 200)}>
+                            <ReactQuill 
+                                ref={quillRef}
+                                theme="snow" 
+                                value={emailMessage} 
+                                onChange={(content, delta, source) => {
+                                    if (source === 'user') {
+                                        setEmailMessage(content);
+                                        setActiveSuggestionField(null);
+                                    } else {
+                                        setEmailMessage(content);
+                                    }
+                                }}
+                                modules={quillModules}
+                                formats={quillFormats}
+                                placeholder="Compose your email here..."
+                            />
+                        </div>
                     ) : (
                         <textarea 
                             value={emailMessage}
-                            onChange={(e) => setEmailMessage(e.target.value)}
+                            onChange={(e) => {
+                                setEmailMessage(e.target.value);
+                                setActiveSuggestionField(null);
+                            }}
+                            onFocus={() => setActiveSuggestionField('message')}
+                            onBlur={() => setTimeout(() => setActiveSuggestionField(null), 200)}
                             placeholder="Paste your raw HTML here..."
                             style={{ 
                                 width: '100%', height: '300px', boxSizing: 'border-box',
@@ -836,6 +904,36 @@ const ComposerFields = ({
                     </p>
                 )}
             </div>
+        </div>
+    );
+};
+
+const SmartSuggestions = ({ data, type, onSelect }) => {
+    const stripHtml = (html) => {
+        const tmp = document.createElement("DIV");
+        tmp.innerHTML = html;
+        return tmp.textContent || tmp.innerText || "";
+    };
+
+    return (
+        <div className="suggestions-dropdown glass-card">
+            <div style={{ padding: '8px 12px', fontSize: '10px', fontWeight: '700', color: 'var(--accent-primary)', textTransform: 'uppercase', borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                Recent Templates
+            </div>
+            {data.map((camp, idx) => (
+                <div 
+                    key={idx} 
+                    className="suggestion-item"
+                    onClick={() => onSelect(camp)}
+                >
+                    <div className="suggestion-title">
+                        {camp.subject?.S || camp.subject || '(No Subject)'}
+                    </div>
+                    <div className="suggestion-preview">
+                        {stripHtml(camp.html_template?.S || camp.html_template || '').substring(0, 60)}...
+                    </div>
+                </div>
+            ))}
         </div>
     );
 };

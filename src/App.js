@@ -1,14 +1,52 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import CommandCenter from './CommandCenter';
 import CampaignHistory from './CampaignHistory';
 
 function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailMessage, setEmailMessage] = useState('');
+  const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
+  const [campaigns, setCampaigns] = useState([]);
+
+  const INVOKE_URL = 'https://yc6rxelyh2.execute-api.ap-southeast-2.amazonaws.com';
+
+  useEffect(() => {
+    fetchHistory();
+    // Poll every 30 seconds for new data
+    const interval = setInterval(fetchHistory, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const fetchHistory = async () => {
+    try {
+      const response = await fetch(`${INVOKE_URL}/campaign-history`);
+      const data = await response.json();
+      setCampaigns(data || []);
+    } catch (error) {
+      console.error("Error fetching history:", error);
+    }
+  };
+
+  const handleReuse = (campaign) => {
+    setEmailSubject(campaign.subject?.S || campaign.subject || '');
+    setEmailMessage(campaign.html_template?.S || campaign.html_template || '');
+    setActiveTab('composer');
+    // Smooth scroll is handled by switching tabs, but we can also ensure it:
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   return (
-    <div className="app-wrapper">
+    <div className={`app-wrapper ${!isSidebarExpanded ? 'sidebar-collapsed' : ''}`}>
       {/* Sidebar Navigation */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${!isSidebarExpanded ? 'collapsed' : ''}`}>
+        <button 
+          className="sidebar-toggle" 
+          onClick={() => setIsSidebarExpanded(!isSidebarExpanded)}
+          title={isSidebarExpanded ? "Collapse Sidebar" : "Expand Sidebar"}
+        >
+          {isSidebarExpanded ? '◀' : '▶'}
+        </button>
         <div className="sidebar-logo">
           EMAIL PRO
         </div>
@@ -19,7 +57,7 @@ function App() {
             onClick={() => setActiveTab('dashboard')}
           >
             <span style={{ fontSize: '20px' }}>📊</span>
-            Dashboard
+            <span>Dashboard</span>
           </div>
           
           <div 
@@ -27,7 +65,7 @@ function App() {
             onClick={() => setActiveTab('composer')}
           >
             <span style={{ fontSize: '20px' }}>✉️</span>
-            Email Composer
+            <span>Email Composer</span>
           </div>
           
           <div 
@@ -35,7 +73,7 @@ function App() {
             onClick={() => setActiveTab('history')}
           >
             <span style={{ fontSize: '20px' }}>📜</span>
-            Campaign History
+            <span>Campaign History</span>
           </div>
 
           <div 
@@ -43,18 +81,20 @@ function App() {
             onClick={() => setActiveTab('settings')}
           >
             <span style={{ fontSize: '20px' }}>⚙️</span>
-            Settings
+            <span>Settings</span>
           </div>
         </nav>
 
-        <div style={{ marginTop: 'auto', padding: '20px', borderRadius: '12px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
-          <p style={{ margin: 0, fontSize: '12px', color: 'var(--accent-primary)', fontWeight: '600' }}>Cloud Status</p>
-          <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'white' }}>AWS Serverless: Online</p>
-        </div>
+        {isSidebarExpanded && (
+          <div style={{ marginTop: 'auto', padding: '20px', borderRadius: '12px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--accent-primary)', fontWeight: '600' }}>Cloud Status</p>
+            <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'white' }}>AWS Serverless: Online</p>
+          </div>
+        )}
       </aside>
 
       {/* Main Content Area */}
-      <main className="main-container">
+      <main className={`main-container ${!isSidebarExpanded ? 'sidebar-collapsed' : ''}`}>
         {/* Dynamic header could go here if needed per section */}
         
         {activeTab === 'dashboard' && (
@@ -65,7 +105,14 @@ function App() {
                   <p style={{ margin: '5px 0 0 0', color: 'var(--text-secondary)' }}>Real-time overview of your email infrastructure</p>
                 </div>
              </header>
-             <CommandCenter viewMode="dashboard" />
+              <CommandCenter 
+                viewMode="dashboard" 
+                emailSubject={emailSubject} 
+                setEmailSubject={setEmailSubject}
+                emailMessage={emailMessage}
+                setEmailMessage={setEmailMessage}
+                campaigns={campaigns}
+              />
           </div>
         )}
 
@@ -77,7 +124,13 @@ function App() {
                   <p style={{ margin: '5px 0 0 0', color: 'var(--text-secondary)' }}>Design and dispatch professional campaigns</p>
                 </div>
              </header>
-             <CommandCenter viewMode="composer" />
+              <CommandCenter 
+                viewMode="composer" 
+                emailSubject={emailSubject} 
+                setEmailSubject={setEmailSubject}
+                emailMessage={emailMessage}
+                setEmailMessage={setEmailMessage}
+              />
           </div>
         )}
 
@@ -89,7 +142,7 @@ function App() {
                   <p style={{ margin: '5px 0 0 0', color: 'var(--text-secondary)' }}>Review and analyze past distribution performance</p>
                 </div>
              </header>
-             <CampaignHistory />
+              <CampaignHistory onReuse={handleReuse} campaigns={campaigns} fetchHistory={fetchHistory} />
           </div>
         )}
 

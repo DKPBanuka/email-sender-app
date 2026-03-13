@@ -12,6 +12,7 @@
   --accent-warning: #f59e0b;
   --glass-border: rgba(255, 255, 255, 0.08);
   --sidebar-width: 260px;
+  --sidebar-collapsed-width: 80px;
   --header-height: 80px;
   --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
@@ -137,12 +138,23 @@ input:focus, textarea:focus {
   position: fixed;
   height: 100vh;
   z-index: 100;
+  transition: var(--transition);
+}
+
+.sidebar.collapsed {
+  width: var(--sidebar-collapsed-width);
+  padding: 30px 10px;
 }
 
 .main-container {
   flex: 1;
   margin-left: var(--sidebar-width);
   padding: 40px;
+  transition: var(--transition);
+}
+
+.main-container.sidebar-collapsed {
+  margin-left: var(--sidebar-collapsed-width);
 }
 
 .top-header {
@@ -178,14 +190,99 @@ input:focus, textarea:focus {
 }
 
 .sidebar-logo {
-  font-size: 1.5rem;
-  font-weight: 800;
-  margin-bottom: 40px;
-  padding: 0 10px;
   background: linear-gradient(to right, #3b82f6, #8b5cf6);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
+  transition: var(--transition);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sidebar.collapsed .sidebar-logo {
+  opacity: 0;
+  width: 0;
+  margin: 0;
+}
+
+.sidebar.collapsed .nav-item span:last-child {
+  display: none;
+}
+
+.sidebar.collapsed .nav-item {
+  justify-content: center;
+  padding: 14px 0;
+}
+
+.sidebar-toggle {
+  position: absolute;
+  top: 25px;
+  right: -15px;
+  width: 30px;
+  height: 30px;
+  background: var(--accent-primary);
+  border: none;
+  border-radius: 50%;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 110;
+  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.4);
+  transition: var(--transition);
+}
+
+.sidebar-toggle:hover {
+  transform: scale(1.1);
+  background: var(--accent-secondary);
+}
+
+/* Suggestions Dropdown */
+.suggestions-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  background: rgba(15, 23, 42, 0.95);
+  backdrop-filter: blur(20px);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  margin-top: 8px;
+  z-index: 1000;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  animation: fadeIn 0.2s ease-out;
+}
+
+.suggestion-item {
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.suggestion-item:last-child {
+  border-bottom: none;
+}
+
+.suggestion-item:hover {
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.suggestion-title {
+  font-weight: 600;
+  color: white;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.suggestion-preview {
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes fadeIn {
